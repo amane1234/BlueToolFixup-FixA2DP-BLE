@@ -12,6 +12,11 @@ BrcmPatchRAM Changelog
 - Patches are only applied to pages that validated cleanly
 - `-btlfxboardid` only uses a well-formed `Mac-…` board-id
 - Added `scripts/check_advsets.py` to check the advsets patterns against a `bluetoothd` binary
+- Fixed `-btlfxa2dpcheck` also patching the "Unable to get firmware image file buffer" error path on 15.7 (24H232): the pattern now includes the gate's log type and matches the "Failed to read BT clock" gate only
+- Limited `-btlfxa2dpcheck` to verified builds (24H232), checked against `kern.osversion` when `bluetoothd` loads (`-btlfxa2dpcheckforce` overrides)
+- `-btlfxa2dpcheck` and `-btlfxadvsets` keep the first place they patched and leave any other match alone, across pages (`ambiguous` in `btlfx-patched`)
+- Patch and refusal messages are logged from a thread call instead of the page-in path
+- `scripts/check_advsets.py --patches a2dp` / `a2dp-legacy` checks the a2dpcheck gate
 
 #### v2.7.2
 - Added `bluetoothd` patches for macOS 26 (thx @spotlightishere et al)

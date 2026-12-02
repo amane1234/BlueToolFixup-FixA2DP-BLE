@@ -1,4 +1,4 @@
-"""Check the six Tahoe advsets signatures against an x86_64 bluetoothd slice."""
+"""Check the advsets or a2dpcheck signatures of BlueToolFixup against an x86_64 bluetoothd slice."""
 import argparse
 from pathlib import Path
 import re
@@ -48,25 +48,53 @@ def inspect(data):
     return identity, code
 
 
+PATCH_SETS = {
+    # name in the output: (C array of the original bytes, C array of its mask or None)
+    "advsets": [(name, f"k{name}Original26", None) for name in
+                ("SpecAdvSetsCap", "ExtScanCap", "LeEventMask", "AdvSetAddr", "ExtCreateConn", "AdvSetAddrResend")],
+    "a2dp": [("FastConnectA2DPGate", "kFastConnectA2DPGateOriginal14_0", "kFastConnectA2DPGateMask14_0")],
+    "a2dp-legacy": [("FastConnectA2DPGate12", "kFastConnectA2DPGateOriginal12_0", "kFastConnectA2DPGateMask12_0")],
+}
+
+
+def c_array(source, name):
+    array = re.search(re.escape(name) + r"\[\]\s*=\s*\{([^}]*)\}", source, re.S)
+    if not array:
+        raise ValueError(f"missing array: {name}")
+    body = re.sub(r"//[^\n]*|/\*.*?\*/", "", array[1], flags=re.S)
+    return bytes(int(part.strip(), 0) for part in body.split(",") if part.strip())
+
+
+def matcher(pattern, mask):
+    # Bytes with a zero mask match anything; partial masks are not used by these patterns
+    if mask is None:
+        return re.compile(re.escape(pattern))
+    if len(mask) != len(pattern) or any(m not in (0, 0xff) for m in mask):
+        raise ValueError("mask must be as long as the pattern and use 0x00/0xff only")
+    return re.compile(b"".join(b"." if m == 0 else re.escape(bytes([p])) for p, m in zip(pattern, mask)), re.S)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--expected-uuid", type=uuid.UUID, required=True)
+    parser.add_argument("--patches", choices=sorted(PATCH_SETS), default="advsets",
+                        help="patch set to check (default: advsets)")
     args = parser.parse_args()
     data = args.binary.read_bytes()
     identity, (start, size) = inspect(data)
     if identity != args.expected_uuid:
         raise ValueError(f"UUID mismatch: {identity}")
     source = (Path(__file__).resolve().parents[1] / "BrcmPatchRAM/BlueToolFixup.cpp").read_text()
-    for name in ("SpecAdvSetsCap", "ExtScanCap", "LeEventMask", "AdvSetAddr", "ExtCreateConn", "AdvSetAddrResend"):
-        array = re.search(r"k" + name + r"Original26\[\]\s*=\s*\{([^}]*)\}", source, re.S)
-        if not array:
-            raise ValueError(f"missing pattern: {name}")
-        body = re.sub(r"//[^\n]*|/\*.*?\*/", "", array[1], flags=re.S)
-        pattern = bytes(int(part.strip(), 0) for part in body.split(",") if part.strip())
-        offset = data.find(pattern, start, start + size)
-        if not pattern or offset < 0 or data.find(pattern, offset + 1, start + size) >= 0:
-            raise ValueError(f"{name}: missing or ambiguous")
+    for name, original, mask in PATCH_SETS[args.patches]:
+        pattern = c_array(source, original)
+        if not pattern:
+            raise ValueError(f"{name}: empty pattern")
+        regex = matcher(pattern, c_array(source, mask) if mask else None)
+        hits = [m.start() for m in regex.finditer(data, start, start + size)]
+        if len(hits) != 1:
+            raise ValueError(f"{name}: {len(hits)} matches" + (f" at {', '.join(hex(h) for h in hits)}" if hits else ""))
+        offset = hits[0]
         if offset // 4096 != (offset + len(pattern) - 1) // 4096:
             raise ValueError(f"{name}: spans two validation pages")
         print(f"{name}: 0x{offset:x}")
